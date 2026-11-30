@@ -131,10 +131,49 @@ public class ActionDropItem<T> extends AbstractBuiltInAction<T> {
                 }
             }
             itemStack.setAmount(amount);
+            normalizeLore(itemStack);
         } else {
             plugin.getPluginLogger().warn("Item: " + item + " doesn't exist");
         }
         return itemStack;
+    }
+
+    /**
+     * Compacts the lore the same way Nexo does it later (for example when the player closes the inventory),
+     * so a freshly dropped item already has the same data and stacks with items already in the inventory.
+     * Uses reflection on purpose: adventure is relocated in this jar, so the server's own text classes are used.
+     * Any failure is ignored and the item is dropped unchanged.
+     */
+    private static void normalizeLore(ItemStack itemStack) {
+        try {
+            Object lore = itemStack.getClass().getMethod("lore").invoke(itemStack);
+            if (!(lore instanceof java.util.List<?> lines) || lines.isEmpty()) return;
+            java.util.List<Object> compacted = new ArrayList<>(lines.size());
+            for (Object line : lines) {
+                java.lang.reflect.Method compact = findPublicNoArg(line.getClass(), "compact");
+                compacted.add(compact == null ? line : compact.invoke(line));
+            }
+            itemStack.getClass().getMethod("lore", java.util.List.class).invoke(itemStack, compacted);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Nullable
+    private static java.lang.reflect.Method findPublicNoArg(Class<?> type, String name) {
+        java.util.ArrayDeque<Class<?>> queue = new java.util.ArrayDeque<>();
+        queue.add(type);
+        while (!queue.isEmpty()) {
+            Class<?> c = queue.poll();
+            if (java.lang.reflect.Modifier.isPublic(c.getModifiers())) {
+                try {
+                    return c.getMethod(name);
+                } catch (NoSuchMethodException ignored) {
+                }
+            }
+            queue.addAll(java.util.Arrays.asList(c.getInterfaces()));
+            if (c.getSuperclass() != null) queue.add(c.getSuperclass());
+        }
+        return null;
     }
 
     public boolean ignoreFertilizer() {
