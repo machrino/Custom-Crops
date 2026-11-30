@@ -139,8 +139,10 @@ public class ActionDropItem<T> extends AbstractBuiltInAction<T> {
     }
 
     /**
-     * Compacts the lore the same way Nexo does it later (for example when the player closes the inventory),
-     * so a freshly dropped item already has the same data and stacks with items already in the inventory.
+     * Writes "not italic" explicitly on every part of every lore line, which is how Nexo stores lore
+     * with glyphs after the player uses the inventory. A freshly dropped item then already has the same
+     * data and stacks with the items in the inventory instead of going to another slot.
+     * The text, colors and glyphs do not change.
      * Uses reflection on purpose: adventure is relocated in this jar, so the server's own text classes are used.
      * Any failure is ignored and the item is dropped unchanged.
      */
@@ -148,32 +150,56 @@ public class ActionDropItem<T> extends AbstractBuiltInAction<T> {
         try {
             Object lore = itemStack.getClass().getMethod("lore").invoke(itemStack);
             if (!(lore instanceof java.util.List<?> lines) || lines.isEmpty()) return;
-            java.util.List<Object> compacted = new ArrayList<>(lines.size());
+            ClassLoader loader = lines.get(0).getClass().getClassLoader();
+            // built at runtime so the jar's relocation does not rewrite the name
+            String decorationName = String.join(".", "net", "kyori", "adventure", "text", "format", "TextDecoration");
+            Class<?> decoration = Class.forName(decorationName, false, loader);
+            Class<?> state = Class.forName(decorationName + "$State", false, loader);
+            Object italic = enumValue(decoration, "ITALIC");
+            Object off = enumValue(state, "FALSE");
+            java.util.List<Object> fixed = new ArrayList<>(lines.size());
             for (Object line : lines) {
-                java.lang.reflect.Method compact = findPublicNoArg(line.getClass(), "compact");
-                compacted.add(compact == null ? line : compact.invoke(line));
+                fixed.add(notItalic(line, decoration, state, italic, off));
             }
-            itemStack.getClass().getMethod("lore", java.util.List.class).invoke(itemStack, compacted);
+            itemStack.getClass().getMethod("lore", java.util.List.class).invoke(itemStack, fixed);
         } catch (Throwable ignored) {
         }
     }
 
-    @Nullable
-    private static java.lang.reflect.Method findPublicNoArg(Class<?> type, String name) {
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static Object enumValue(Class<?> type, String name) {
+        return Enum.valueOf((Class) type, name);
+    }
+
+    private static Object notItalic(Object component, Class<?> decoration, Class<?> state, Object italic, Object off) throws Exception {
+        java.lang.reflect.Method ifAbsent = findPublic(component.getClass(), "decorationIfAbsent", decoration, state);
+        Object result = ifAbsent.invoke(component, italic, off);
+        java.lang.reflect.Method getChildren = findPublic(result.getClass(), "children");
+        java.util.List<?> children = (java.util.List<?>) getChildren.invoke(result);
+        if (children.isEmpty()) return result;
+        java.util.List<Object> fixedChildren = new ArrayList<>(children.size());
+        for (Object child : children) {
+            fixedChildren.add(notItalic(child, decoration, state, italic, off));
+        }
+        java.lang.reflect.Method setChildren = findPublic(result.getClass(), "children", java.util.List.class);
+        return setChildren.invoke(result, fixedChildren);
+    }
+
+    private static java.lang.reflect.Method findPublic(Class<?> type, String name, Class<?>... params) throws NoSuchMethodException {
         java.util.ArrayDeque<Class<?>> queue = new java.util.ArrayDeque<>();
         queue.add(type);
         while (!queue.isEmpty()) {
             Class<?> c = queue.poll();
             if (java.lang.reflect.Modifier.isPublic(c.getModifiers())) {
                 try {
-                    return c.getMethod(name);
+                    return c.getMethod(name, params);
                 } catch (NoSuchMethodException ignored) {
                 }
             }
             queue.addAll(java.util.Arrays.asList(c.getInterfaces()));
             if (c.getSuperclass() != null) queue.add(c.getSuperclass());
         }
-        return null;
+        throw new NoSuchMethodException(name);
     }
 
     public boolean ignoreFertilizer() {
